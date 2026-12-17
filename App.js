@@ -9,7 +9,7 @@ import { checkName } from './src/lib/validate';
 import { isDuplicate, makeRow, mergeRows, sortNewest } from './src/lib/rows';
 import { appendToSheet, clearSheet, fetchRemoteRows, flushOutbox } from './src/lib/sheets';
 import { exportExcel } from './src/lib/excel';
-import { DEFAULT_SETTINGS, clearLocal, loadOutbox, loadRows, loadSettings, saveRows, saveSettings } from './src/lib/store';
+import { DEFAULT_SETTINGS, clearLocal, loadOutbox, loadRows, loadSettings, loadToken, saveRows, saveSettings, saveToken } from './src/lib/store';
 
 const POLL_MS = 10000; // live shared list refresh — cheap GET, Sheet stays the source of truth
 
@@ -20,6 +20,7 @@ export default function App() {
   const [success, setSuccess] = useState(null);
   const [tab, setTab] = useState('Sign In');
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [token, setToken] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [queued, setQueued] = useState(0);
   const [lastAdded, setLastAdded] = useState(null);
@@ -30,11 +31,14 @@ export default function App() {
   const sendingRef = useRef(false);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
   async function refreshShared() {
     const execUrl = settingsRef.current.execUrl;
-    if (!execUrl) return;
-    const res = await fetchRemoteRows(execUrl).catch(() => null);
+    const syncToken = tokenRef.current;
+    if (!execUrl || !syncToken) return;
+    const res = await fetchRemoteRows(execUrl, syncToken).catch(() => null);
     if (res && res.ok) {
       setShared(res.rows);
       setSyncedAt(Date.now());
@@ -44,12 +48,14 @@ export default function App() {
   useEffect(() => {
     loadPixelFont().catch(() => {});
     (async () => {
-      const [r, s, o] = await Promise.all([loadRows(), loadSettings(), loadOutbox()]);
+      const [r, s, o, t] = await Promise.all([loadRows(), loadSettings(), loadOutbox(), loadToken()]);
       setRows(r);
       setSettings(s);
+      setToken(t);
+      tokenRef.current = t;
       setQueued(o.length);
-      if (s.execUrl) {
-        const res = await flushOutbox(s.execUrl).catch(() => null);
+      if (s.execUrl && t) {
+        const res = await flushOutbox(s.execUrl, t).catch(() => null);
         if (res) setQueued(res.queued ? (await loadOutbox()).length : 0);
         refreshShared();
       }
@@ -59,13 +65,21 @@ export default function App() {
   }, []);
 
   const merged = useMemo(() => mergeRows(rows, shared), [rows, shared]);
-  const live = !!settings.execUrl;
+  const live = !!(settings.execUrl && token);
 
   function setField(key, value) {
     const next = { ...settings, [key]: value };
     setSettings(next);
     saveSettings(next).catch(() => {});
     if (key === 'execUrl' && value) setTimeout(refreshShared, 0); // connect the live list right away
+  }
+
+  function setSyncToken(value) {
+    const next = value.trim();
+    setToken(next);
+    tokenRef.current = next;
+    saveToken(next).catch(() => {});
+    if (next && settingsRef.current.execUrl) setTimeout(refreshShared, 0);
   }
 
   async function handleAdd() {
@@ -78,7 +92,7 @@ export default function App() {
       if (!v.ok) { setError(v.reason); return; }
       if (isDuplicate(rows, v.name)) { setError('Already signed in!'); return; }
       const row = makeRow(v.name, settings.device, settings.webinarTitle);
-      const res = await appendToSheet(settings.execUrl, row).catch(() => ({ ok: false, queued: true }));
+      const res = await appendToSheet(settings.execUrl, row, tokenRef.current).catch(() => ({ ok: false, queued: true }));
       const saved = { ...row, queued: res.queued };
       const next = [...rows, saved];
       setRows(next);
@@ -107,12 +121,12 @@ export default function App() {
     setError('');
     try {
       await clearLocal().catch(() => {});
-      const res = await clearSheet(settingsRef.current.execUrl).catch(() => ({ ok: false }));
+      const res = await clearSheet(settingsRef.current.execUrl, tokenRef.current).catch(() => ({ ok: false }));
       setRows([]);
       setShared([]);
       setQueued(0);
       setLastAdded(null);
-      if (!res.ok && settingsRef.current.execUrl) {
+      if (!res.ok && settingsRef.current.execUrl && tokenRef.current) {
         setError('This PC is clear, but the shared sheet did not clear — check internet, or names will return.');
       }
     } finally {
@@ -170,6 +184,9 @@ export default function App() {
             <TextInput value={settings.device} onChangeText={(v) => setField('device', v)} maxLength={8} style={styles.input} accessibilityLabel="Device label" />
             <Text style={[styles.label, { marginTop: 12 }]}>Apps Script URL (/exec)</Text>
             <TextInput value={settings.execUrl} onChangeText={(v) => setField('execUrl', v)} autoCapitalize="none" autoCorrect={false} placeholder="https://script.google.com/.../exec" style={styles.input} accessibilityLabel="Apps Script URL" />
+            <Text style={[styles.label, { marginTop: 12 }]}>Sync token (Apps Script TOKEN property)</Text>
+            <TextInput value={token} onChangeText={setSyncToken} autoCapitalize="none" autoCorrect={false} placeholder="TOKEN from Script Properties" style={styles.input} accessibilityLabel="Sync token" />
+            {!token ? <Text style={styles.rowMeta}>Set the sync token from Apps Script to enable sync.</Text> : null}
             <Text style={styles.rowMeta}>Sheet: {settings.sheetId}</Text>
           </View>
         )}

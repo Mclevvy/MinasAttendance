@@ -1,7 +1,7 @@
 // Local-first persistence: attendance rows, teacher settings, offline outbox.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const K = { rows: 'minas.rows', settings: 'minas.settings', outbox: 'minas.outbox' };
+const K = { rows: 'minas.rows', settings: 'minas.settings', outbox: 'minas.outbox', token: 'minas.token' };
 
 export const DEFAULT_SETTINGS = {
   webinarTitle: 'PROJECT BYTE: BASIC YOUTH TECHNOLOGY EDUCATION',
@@ -43,6 +43,10 @@ export const loadSettings = async () => {
   return { ...DEFAULT_SETTINGS, ...stored };
 };
 export const saveSettings = (settings) => writeJson(K.settings, { ...DEFAULT_SETTINGS, ...settings });
+
+// Apps Script TOKEN lives in its own key, never in DEFAULT_SETTINGS.
+export const loadToken = () => readJson(K.token, '');
+export const saveToken = (token) => writeJson(K.token, token);
 
 export const loadOutbox = () => readJson(K.outbox, []);
 export const saveOutbox = (rows) => writeJson(K.outbox, rows);
